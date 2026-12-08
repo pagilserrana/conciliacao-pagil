@@ -1512,6 +1512,11 @@ function deduplicarParcelas(){
       const t=ok[0]; if(Math.abs(dayDiff(t.venc,p.venc))>45) continue;
       usados.add(t.id); fora.set(p.id,t);
       if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'}); touch('receber',t); } }
+    // pedido alterado depois da venda (valor diferente): a parcela prevista dá lugar ao título real do mesmo pedido, pelo vencimento mais próximo
+    const pares=[]; ps.filter(p=>!fora.has(p.id)).forEach(p=>ts.filter(t=>t.id!==p.id&&!usados.has(t.id)&&!t.parcial).forEach(t=>{ const d=Math.abs(dayDiff(t.venc,p.venc)); if(d<=45) pares.push({p,t,d}); }));
+    pares.sort((x,y)=>x.d-y.d).forEach(({p,t})=>{ if(fora.has(p.id)||usados.has(t.id)) return; usados.add(t.id); fora.set(p.id,t);
+      registrarTroca('Pedido',ped,t.cliente||p.cliente,{valor:p.valor,data:p.venc,ref:'parcela da venda '+(p.doc||'')},{valor:t.valorTit||t.valor,data:t.venc,ref:'título '+(t.titulo||'')});
+      if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'}); touch('receber',t); } });
   }
   if(!fora.size) return 0;
   D.entradas.forEach(e=>{ if(!(e.links||[]).some(l=>fora.has(l))) return;
