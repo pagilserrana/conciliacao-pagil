@@ -126,6 +126,8 @@ td .small,.small{display:block;font-size:12.5px;color:var(--ink-2)}
 .st.ni{background:var(--red-soft);color:var(--red)}
 .st.out{background:var(--blue-soft);color:var(--blue)}
 .st.serv{background:#EDE4F6;color:#7A4BA8}
+table.notas{width:100%;min-width:0!important;table-layout:auto} table.notas td,table.notas th{padding:9px 6px} table.notas input.nota-q{width:72px!important;min-width:0!important;max-width:72px;flex:none;display:inline-block;text-align:center;-moz-appearance:textfield} table.notas input.nota-q::-webkit-inner-spin-button{-webkit-appearance:none;margin:0} table.notas .btn.sm{min-width:34px;height:34px;font-size:18px;padding:0}
+@media (max-width:560px){ table.notas input.nota-q{width:52px!important;max-width:52px;margin:0 3px!important} table.notas td,table.notas th{padding:8px 3px} }
 .moved{display:block;width:fit-content;margin-top:3px;padding:1px 7px;border-radius:5px;font-size:11.5px;font-weight:700;background:#FFE7CC;color:#9A4A00;white-space:nowrap}
 :root[data-theme="dark"] .moved{background:#4A2C0E;color:#FFB86B}
 @media (prefers-color-scheme: dark){:root:not([data-theme="light"]) .moved{background:#4A2C0E;color:#FFB86B}} .st.acer{background:#F6E4EF;color:#A0457A}
@@ -355,7 +357,7 @@ const isBalcao=s=>/BALCAO|CONSUMIDOR|NAO IDENTIFICADO|DIVERSOS/.test(norm(s));
 
 /* ============ armazenamento ============ */
 // coleções: entradas, vendas, receber — um documento por data (data do extrato, da venda ou do vencimento)
-const COLS=['entradas','vendas','receber','servicos','saidas'];
+const COLS=['entradas','vendas','receber','servicos','saidas','cofre'];
 const gkey=(col,x)=>col==='receber'?x.venc:x.date;
 /* ============ banco de dados: Firebase (Firestore) ============ */
 // Coleções: entradas / vendas / receber — um documento por dia ({date, items}).
@@ -370,7 +372,7 @@ const Store={mode:'local', inicial:null,
   async init(){
     if(!db){ this.mode='local'; return; }
     this.mode='firebase';
-    const dados={entradas:[],vendas:[],receber:[],servicos:[],saidas:[]};
+    const dados={entradas:[],vendas:[],receber:[],servicos:[],saidas:[],cofre:[]};
     const snaps=await Promise.all(COLS.map(c=>db.collection(c).get()));
     snaps.forEach((sn,i)=>sn.forEach(d=>{ const v=d.data(); if(v&&Array.isArray(v.items)) dados[COLS[i]].push(...v.items); }));
     const aj=await db.doc('ajustes/manual').get();
@@ -401,22 +403,27 @@ function syncUI(){ const el=document.getElementById('sync'); if(!el) return;
 window.addEventListener('online',syncUI); window.addEventListener('offline',syncUI);
 
 /* ============ ajustes manuais (ajustes/manual) ============ */
-const AJ={formas:{},conc:{},trocas:{}}; const pendAJ=new Set();
+const AJ={formas:{},conc:{},trocas:{},notas:{},grupos:{}}; const pendAJ=new Set();
 function aplicarAjustes(){
   for(const id in AJ.formas){ const x=IDX[id]; const a=AJ.formas[id]; if(!x||!a) continue;
     if(x.col==='receber') x.formaRec=a.f==='Não informada'?'':a.f;
     else { if(a.o&&a.o!==a.f) x.formaOrig=a.o; else delete x.formaOrig; x.forma=a.f; } }
   for(const id in AJ.conc){ const e=IDX[id]; const a=AJ.conc[id]; if(!e||!a||e.col!=='entradas') continue;
     e.st=a.st; e.links=(a.links||[]).filter(l=>IDX[l]); e.motivo=a.motivo||''; e.manual=true; e.auto=false; if(a.resto) e.resto=a.resto; else delete e.resto; if(e.st==='ok'&&!e.links.length&&!e.resto) e.st='ni'; }
+  aplicarGrupos();
 }
 function mesclarAjustes(rem){ let mudou=false;
-  for(const c of ['formas','conc','trocas']){ const R=(rem&&rem[c])||{}; for(const id in R){ if(pendAJ.has(c+':'+id)) continue; const L=AJ[c][id];
+  for(const c of ['formas','conc','trocas','notas','grupos']){ const R=(rem&&rem[c])||{}; for(const id in R){ if(pendAJ.has(c+':'+id)) continue; const L=AJ[c][id];
     if(!L||String(R[id].t||'')>String(L.t||'')){ if(JSON.stringify(L)!==JSON.stringify(R[id])){ AJ[c][id]=R[id]; mudou=true; } } }
     // ajustes apagados em outro aparelho (ex.: "Apagar lançamentos do dia")
     if(rem&&rem[c]) for(const id in AJ[c]){ if(!(id in R)&&!pendAJ.has(c+':'+id)){ delete AJ[c][id]; mudou=true; } } }
   return mudou; }
 async function removerAjustes(ids){
   const upd={}; for(const c of ['formas','conc']) for(const id of ids) if(AJ[c][id]){ delete AJ[c][id]; pendAJ.delete(c+':'+id); upd[c+'.'+id]=db?firebase.firestore.FieldValue.delete():null; }
+  if(!Object.keys(upd).length) return true;
+  if(db){ try{ await db.doc('ajustes/manual').update(upd); return true; }catch(e){ Sync.err=traduzErro(e); return false; } }
+  try{ localStorage.setItem('conc:ajustes',JSON.stringify(AJ)); }catch(e){} return true; }
+async function removerConc(ids){ const upd={}; for(const id of ids) if(AJ.conc[id]){ delete AJ.conc[id]; pendAJ.delete('conc:'+id); upd['conc.'+id]=db?firebase.firestore.FieldValue.delete():null; }
   if(!Object.keys(upd).length) return true;
   if(db){ try{ await db.doc('ajustes/manual').update(upd); return true; }catch(e){ Sync.err=traduzErro(e); return false; } }
   try{ localStorage.setItem('conc:ajustes',JSON.stringify(AJ)); }catch(e){} return true; }
@@ -432,8 +439,8 @@ async function gravarAjuste(campo,id,valor){
 }
 async function enviarAjustes(){ for(const k of [...pendAJ]){ const [c,id]=k.split(':'); await gravarAjuste(c,id,AJ[c][id]); } }
 async function carregarAjustes(){
-  if(db){ const a=(Store.inicial&&Store.inicial.ajustes)||{}; AJ.formas=a.formas||{}; AJ.conc=a.conc||{}; AJ.trocas=a.trocas||{}; return; }
-  try{ const d=JSON.parse(localStorage.getItem('conc:ajustes')||'null'); if(d){ AJ.formas=d.formas||{}; AJ.conc=d.conc||{}; AJ.trocas=d.trocas||{}; } }catch(e){}
+  if(db){ const a=(Store.inicial&&Store.inicial.ajustes)||{}; AJ.formas=a.formas||{}; AJ.conc=a.conc||{}; AJ.trocas=a.trocas||{}; AJ.notas=a.notas||{}; AJ.grupos=a.grupos||{}; return; }
+  try{ const d=JSON.parse(localStorage.getItem('conc:ajustes')||'null'); if(d){ AJ.formas=d.formas||{}; AJ.conc=d.conc||{}; AJ.trocas=d.trocas||{}; AJ.notas=d.notas||{}; AJ.grupos=d.grupos||{}; } }catch(e){}
 }
 function salvarConc(e){ if(e.resto&&e.st!=='ok'&&e.st!=='conf') delete e.resto;
   const v={st:e.st,links:e.links||[],motivo:e.motivo||'',t:new Date().toISOString()}; if(e.resto) v.resto=e.resto; return gravarAjuste('conc',e.id,v); }
@@ -554,7 +561,7 @@ async function loginGoogle(){
 
 
 /* ============ estado ============ */
-const D={entradas:[],vendas:[],receber:[],servicos:[],saidas:[]};
+const D={entradas:[],vendas:[],receber:[],servicos:[],saidas:[],cofre:[]};
 const S={tab:'dia',dia:null,de:null,ate:null,quick:'mes',imp:null,filtro:{},selE:null,selItens:new Set(),dq:''};
 const HOJE=today();
 let IDX={}; // id -> item
@@ -564,6 +571,111 @@ function reindex(){ if(D.entradas.some(ignorarEntrada)){ D.entradas.filter(ignor
   IDX={}; for(const col of COLS) for(const x of D[col]) IDX[x.id]=x; }
 // quem está ligado a qual entrada
 function linkIndex(){ const m={}; for(const e of D.entradas) (e.links||[]).forEach(id=>{ m[id]={e,st:e.st}; }); return m; }
+
+/* ============ Vínculos agrupados: vários pedidos × um ou mais recebimentos (Pix etc.) ============ */
+// Só cria o vínculo: não muda o valor das vendas/títulos nem duplica lançamentos do banco.
+function gruposAtivos(){ return Object.entries(AJ.grupos||{}).filter(([,g])=>g&&!g.desfeito).map(([id,g])=>Object.assign({id},g)); }
+function resumoGrupo(g){ const es=(g.entradas||[]).map(i=>IDX[i]).filter(x=>x&&x.col==='entradas'), xs=(g.itens||[]).map(i=>IDX[i]).filter(x=>x&&x.col!=='entradas');
+  const rec=sum(es), cob=sum(xs), dif=rec-cob; const falta=dif<0&&!g.quitado?-dif:0;
+  const sit=!dif?'fechado':dif<0?(g.quitado?'quitado':'parcial'):'amais';
+  return {es,xs,rec,cob,dif,falta,sit}; }
+const SIT_GRUPO={fechado:['ok','🟢 Fechado'],parcial:['parcial','🟠 Parcial'],quitado:['ok','🟢 Quitado com diferença'],amais:['conf','🟢 Recebido a mais']};
+function aplicarGrupos(){
+  D.vendas.concat(D.receber).forEach(x=>{ delete x._grupo; delete x._grupoFalta; });
+  D.entradas.forEach(e=>{ if(e.grupo&&(!AJ.grupos[e.grupo]||AJ.grupos[e.grupo].desfeito||!(AJ.grupos[e.grupo].entradas||[]).includes(e.id))){ delete e.grupo; if(!AJ.conc[e.id]){ e.st='ni'; e.links=[]; e.manual=false; e.motivo=''; } } });
+  for(const g of gruposAtivos()){ const r=resumoGrupo(g); if(!r.es.length||!r.xs.length) continue; const ids=r.xs.map(x=>x.id);
+    const txt=`Grupo: ${r.xs.length} pedido(s)/título(s) ${money(r.cob)} × ${r.es.length} recebimento(s) ${money(r.rec)}`+(r.sit==='parcial'?` · falta ${money(r.falta)}`:r.sit==='quitado'?` · ${g.motivo&&g.motivo.desc||'diferença'} ${money(-r.dif)}`:r.sit==='amais'?` · ${g.motivo&&g.motivo.desc||'a mais'} ${money(r.dif)}`:'');
+    r.es.forEach(e=>{ e.grupo=g.id; e.links=ids.slice(); e.st='ok'; e.manual=true; e.auto=false; e.motivo=txt; delete e.resto; });
+    r.xs.forEach(x=>{ x._grupo=g.id; x._grupoFalta=r.falta; }); } }
+function candidatosGrupo(){
+  const G=S.gr, LI=linkIndex(), q=norm(G.q||''); const ref=addDays(S.ate||HOJE,0);
+  const noGrupo=x=>(x.col==='entradas'?G.es:G.xs).has(x.id);
+  const nomes=[...G.es].map(i=>IDX[i]&&IDX[i].pagador).concat([...G.xs].map(i=>IDX[i]&&IDX[i].cliente)).filter(Boolean).join(' ');
+  const score=x=>nomes?nomeScore(nomes,x.col==='entradas'?(x.pagador||x.desc):x.cliente):0;
+  const filtro=x=>!q||norm(`${x.cliente||''} ${x.pagador||''} ${x.desc||''} ${x.doc||''} ${x.pedido||''} ${money(x.valor)} ${br(x.date||x.dataBaixa||x.venc||'')}`).includes(q);
+  const ord=(a,b)=>(noGrupo(b)-noGrupo(a))||(score(b)-score(a))||String(b.date||b.dataBaixa||b.venc).localeCompare(String(a.date||a.dataBaixa||a.venc));
+  const es=D.entradas.filter(e=>noGrupo(e)||(!['out','serv','acerto'].includes(e.st)&&(e.st!=='ok'||(e.grupo&&e.grupo===G.id))&&e.date>=addDays(ref,-90)&&e.date<=addDays(ref,5))).filter(e=>noGrupo(e)||filtro(e)).sort(ord).slice(0,80);
+  const livre=x=>noGrupo(x)||((!LI[x.id]||LI[x.id].e.grupo===G.id||LI[x.id].st!=='ok'));
+  const vs=D.vendas.filter(v=>noGrupo(v)||(!CAIXA.includes(v.forma)&&v.forma!=='Acerto'&&v.date>=addDays(ref,-180)&&livre(v)));
+  const rs=D.receber.filter(r=>noGrupo(r)||(!r.parcial&&!r.foraDoAberto&&(r.baixado?r.dataBaixa:r.venc)>=addDays(ref,-180)&&livre(r)&&!(r.baixado&&CAIXA.includes(r.formaRec))));
+  const xs=vs.concat(rs).filter(x=>noGrupo(x)||filtro(x)).sort(ord).slice(0,120);
+  return {es,xs}; }
+function dlgGrupo(gid,preE,preX){
+  const g=gid?AJ.grupos[gid]:null;
+  S.gr={id:gid||null,es:new Set(g?g.entradas:(preE?[preE]:[])),xs:new Set(g?g.itens:(preX?[preX]:[])),q:'',quitado:!!(g&&g.quitado),mot:g&&g.motivo?g.motivo.motivo:'',obs:g&&g.motivo?g.motivo.obs:''};
+  if(preE&&!g){ const e=IDX[preE]; if(e&&e.links) e.links.forEach(l=>{ if(IDX[l]) S.gr.xs.add(l); }); }
+  desenhaGrupo(); }
+function desenhaGrupo(focoBusca){
+  const G=S.gr; const dlg=$('#dlg'); dlg.className=''; S.dlgKind='grupo';
+  const {es,xs}=candidatosGrupo(); const g=G.id?AJ.grupos[G.id]:null;
+  const selE=[...G.es].map(i=>IDX[i]).filter(Boolean), selX=[...G.xs].map(i=>IDX[i]).filter(Boolean);
+  const rec=sum(selE), cob=sum(selX), dif=rec-cob;
+  const it=(x,on)=>{ const ent=x.col==='entradas'; const dt=ent?x.date:x.col==='vendas'?x.date:(x.baixado?x.dataBaixa:x.venc);
+    return `<div class="cand ${on?'on':''}" data-act="grsel" data-id="${x.id}" role="checkbox" aria-checked="${on}" tabindex="0" style="display:flex;gap:10px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:8px;margin-bottom:6px;cursor:pointer;${on?'background:var(--green-soft)':''}">
+      <input type="checkbox" tabindex="-1" aria-hidden="true" ${on?'checked':''} style="margin-top:3px;pointer-events:none">
+      <span style="flex:1;min-width:0"><b>${esc(ent?(x.pagador||x.desc):x.cliente)}</b><span class="small">${ent?`${esc(x.forma)} · ${br(dt)}${x.banco?' · '+esc(x.banco):''}${x.st==='conf'?' · 🟡 conferir':''}`:`${esc(descAlvo(x))}`}${x._grupoFalta&&!on?` · falta ${money(x._grupoFalta)}`:''}</span></span>
+      <b style="white-space:nowrap">${money(x.valor)}</b></div>`; };
+  const st=!selE.length||!selX.length?'<span class="small">Marque pelo menos um recebimento e um pedido.</span>'
+    :!dif?'<b class="ok">✅ Os totais batem: conciliação completa.</b>'
+    :dif<0?`<b style="color:var(--amber,#B4570B)">🟠 Pagamento parcial: falta ${money(-dif)}.</b> <span class="small" data-act="grquitar" role="checkbox" aria-checked="${G.quitado}" tabindex="0" style="display:inline-flex;gap:6px;align-items:center;margin-left:8px;cursor:pointer"><input type="checkbox" tabindex="-1" aria-hidden="true" ${G.quitado?'checked':''} style="pointer-events:none"> Quitar mesmo assim (desconto, devolução…)</span>`
+    :`<b class="bad">Recebido a mais: ${money(dif)}.</b> Informe o motivo:`;
+  const pedeMotivo=selE.length&&selX.length&&dif&&(dif>0||G.quitado);
+  dlg.innerHTML=`<div class="dlg-h"><div><h3>${g?'Vínculo agrupado':'Agrupar pedidos e recebimentos'}</h3><p>Marque os pedidos/títulos e os Pix (ou outros recebimentos) do mesmo cliente. Os valores originais não mudam: o app só cria o vínculo entre eles.</p></div><button class="btn sm" data-act="close">Fechar</button></div>
+  <div class="dlg-b">
+    <input id="grq" class="search" placeholder="Buscar por cliente, pagador, pedido, valor ou data" value="${esc(G.q||'')}" style="margin-bottom:12px;width:100%">
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px">
+      <div><h4 style="margin:0 0 8px">Recebimentos <span class="small">(${selE.length} marcado(s) · ${money(rec)})</span></h4>${es.map(e=>it(e,G.es.has(e.id))).join('')||'<div class="panel empty">Nenhum recebimento livre encontrado.</div>'}</div>
+      <div><h4 style="margin:0 0 8px">Pedidos e títulos <span class="small">(${selX.length} marcado(s) · ${money(cob)})</span></h4>${xs.map(x=>it(x,G.xs.has(x.id))).join('')||'<div class="panel empty">Nenhum pedido livre encontrado.</div>'}</div>
+    </div>
+    ${g&&g.hist&&g.hist.length?`<details style="margin-top:12px"><summary class="small">Histórico deste vínculo (${g.hist.length})</summary><ul class="small" style="margin:6px 0 0 18px">${g.hist.slice().reverse().map(h=>`<li>${br(String(h.t).slice(0,10))} ${String(h.t).slice(11,16)} · ${esc(h.acao)}: ${esc(h.resumo)}${h.por?' · '+esc(h.por):''}</li>`).join('')}</ul></details>`:''}
+  </div>
+  <div class="dlg-f" style="flex-wrap:wrap"><span class="sumline">Recebido <b>${money(rec)}</b> · pedidos <b>${money(cob)}</b> · diferença <b class="${dif===0?'ok':'bad'}">${money(dif)}</b><br>${st}</span>${pedeMotivo?campoMotivo('gr',dif<0?dif:dif):''}<span class="sp"></span>
+    ${g?'<button class="btn danger" data-act="grdesfaz">Desfazer vínculo</button>':''}<button class="btn" data-act="close">Cancelar</button>
+    <button class="btn primary" data-act="grsalvar" ${selE.length&&selX.length?'':'disabled'}>${g?'Salvar alterações':'Vincular'}</button></div>`;
+  if(pedeMotivo){ const m=$('#grMot'), o=$('#grObs'); if(m&&G.mot&&[...m.options].some(x=>x.value===G.mot)) m.value=G.mot; if(o) o.value=G.obs||''; }
+  if(!dlg.open) dlg.showModal();
+  if(focoBusca){ const b=$('#grq'); if(b){ b.focus(); b.setSelectionRange(b.value.length,b.value.length); } }
+}
+async function salvarGrupo(){
+  const G=S.gr; const selE=[...G.es].filter(i=>IDX[i]), selX=[...G.xs].filter(i=>IDX[i]);
+  if(!selE.length||!selX.length){ toast('Marque pelo menos um recebimento e um pedido.'); return false; }
+  const rec=sum(selE.map(i=>IDX[i])), cob=sum(selX.map(i=>IDX[i])), dif=rec-cob;
+  let motivo=null;
+  if(dif&&(dif>0||G.quitado)){ const m=$('#grMot'), o=$('#grObs'); const mot=m?m.value:'', obs=(o&&o.value||'').trim();
+    if(mot==='Outros'&&!obs){ toast('Descreva o motivo da diferença.'); if(o) o.focus(); return false; }
+    motivo={motivo:mot,obs,desc:mot+(obs?' · '+obs:'')}; }
+  const agora=new Date().toISOString(); const por=(window.firebase&&firebase.apps&&firebase.apps.length&&firebase.auth().currentUser&&firebase.auth().currentUser.email)||'';
+  const id=G.id||('g'+Date.now().toString(36)+Math.random().toString(36).slice(2,5)); const ant=AJ.grupos[id];
+  const sit=!dif?'fechado':dif<0?(G.quitado?'quitado com diferença':`parcial, falta ${money(-dif)}`):`recebido a mais ${money(dif)}`;
+  const resumo=`${selX.length} pedido(s)/título(s) ${money(cob)} × ${selE.length} recebimento(s) ${money(rec)} · ${sit}${motivo?' · '+motivo.desc:''} [${selX.map(i=>IDX[i].doc||IDX[i].pedido||'').join(', ')}]`;
+  // um recebimento ou pedido só pode estar em um vínculo: sai dos outros
+  for(const o of gruposAtivos()){ if(o.id===id) continue; const fe=(o.entradas||[]).filter(i=>!selE.includes(i)), fx=(o.itens||[]).filter(i=>!selX.includes(i));
+    if(fe.length!==(o.entradas||[]).length||fx.length!==(o.itens||[]).length){ const v=Object.assign({},AJ.grupos[o.id],{entradas:fe,itens:fx,t:agora,hist:[...(AJ.grupos[o.id].hist||[]),{t:agora,acao:'alterado',resumo:'itens passaram para outro vínculo',por}]}); if(!fe.length||!fx.length) v.desfeito=true; await gravarAjuste('grupos',o.id,v); } }
+  const v={entradas:selE,itens:selX,quitado:!!(dif<0&&G.quitado),motivo,criado:ant?ant.criado:agora,t:agora,hist:[...((ant&&ant.hist)||[]),{t:agora,acao:ant?'alterado':'criado',resumo,por}]};
+  await gravarAjuste('grupos',id,v);
+  // entradas que saíram deste vínculo voltam a ficar sem identificação
+  if(ant) (ant.entradas||[]).filter(i=>!selE.includes(i)).forEach(i=>{ const e=IDX[i]; if(e){ delete e.grupo; e.st='ni'; e.links=[]; e.manual=false; e.motivo=''; touch('entradas',e); } });
+  await removerConc(selE);
+  aplicarAjustes(); selE.forEach(i=>touch('entradas',IDX[i])); await flush();
+  return {id,dif,sit}; }
+async function desfazerGrupo(){
+  const G=S.gr; const g=G.id&&AJ.grupos[G.id]; if(!g) return;
+  const agora=new Date().toISOString(); const por=(window.firebase&&firebase.apps&&firebase.apps.length&&firebase.auth().currentUser&&firebase.auth().currentUser.email)||'';
+  await gravarAjuste('grupos',G.id,Object.assign({},g,{desfeito:true,t:agora,hist:[...(g.hist||[]),{t:agora,acao:'desfeito',resumo:'vínculo desfeito',por}]}));
+  (g.entradas||[]).forEach(i=>{ const e=IDX[i]; if(e){ delete e.grupo; e.st='ni'; e.links=[]; e.manual=false; e.motivo=''; touch('entradas',e); } });
+  aplicarAjustes(); conciliarAuto(); await flush(); }
+function secaoGrupos(filtrar){
+  let gs=gruposAtivos().map(g=>Object.assign(g,{r:resumoGrupo(g)})).filter(g=>g.r.es.length&&g.r.xs.length);
+  if(filtrar) gs=gs.filter(g=>g.r.es.some(e=>inP(e.date))||g.r.xs.some(x=>inP(x.date||x.dataBaixa||x.venc)));
+  if(!gs.length) return '';
+  gs.sort((a,b)=>String(b.t).localeCompare(String(a.t)));
+  const pend=gs.filter(g=>g.r.sit==='parcial');
+  return `<section class="block"><h2>🔗 Vínculos agrupados (${gs.length})</h2><p class="sub">Vários pedidos ligados a um ou mais recebimentos do mesmo cliente.${pend.length?` <b>${pend.length} com saldo pendente: ${money(pend.reduce((a,g)=>a+g.r.falta,0))}.</b>`:''} Toque para ver, alterar ou desfazer.</p>
+    <div class="scroll"><table><thead><tr><th>Cliente</th><th>Pedidos / títulos</th><th>Recebimentos</th><th class="num">Pedidos</th><th class="num">Recebido</th><th>Situação</th></tr></thead><tbody>
+    ${gs.map(g=>{ const r=g.r; const sg=SIT_GRUPO[r.sit]; return `<tr class="click" data-act="gropen" data-g="${g.id}" tabindex="0"><td><b>${esc([...new Set(r.xs.map(x=>x.cliente))].join(', '))}</b><span class="small">atualizado ${br(String(g.t).slice(0,10))}</span></td>
+      <td>${r.xs.map(x=>esc(x.doc||x.pedido||'')).join('<br>')}</td><td>${r.es.map(e=>`${esc(e.forma)} ${br(e.date)} ${money(e.valor)}`).join('<br>')}</td>
+      <td class="num">${money(r.cob)}</td><td class="num">${money(r.rec)}</td><td><span class="st ${sg[0]}">${sg[1]}</span>${r.sit==='parcial'?`<span class="small">falta ${money(r.falta)}</span>`:r.dif?`<span class="small">${esc(g.motivo&&g.motivo.desc||'')} ${money(Math.abs(r.dif))}</span>`:''}</td></tr>`; }).join('')}
+    </tbody></table></div></section>`; }
 
 /* ============ conciliação automática ============ */
 // status: ok (conciliado), conf (conferir), ni (não identificado), out (outra entrada: transferência própria, estorno etc.)
@@ -672,7 +784,7 @@ function calc(){
   const coberto=d=>cobIni&&d>=addDays(cobIni,-1)&&d<=cobFim;
   vendas.forEach(v=>{ const l=LI[v.id]; v._e=l?l.e:null;
     v._st= v.forma==='Dinheiro'?'caixa': v.forma==='Cartão'?'maq': v.forma==='A prazo'?'prazo':
-      v.forma==='Cheque'?(v.venc&&v.venc>HOJE?'chpre':'cheque'): v.forma==='Acerto'?'acerto': l?(l.st==='ok'?'ok':'conf'):v.recebidoRel?'recebido':coberto(v.date)?'nao':'semext'; });
+      v.forma==='Cheque'?(v.venc&&v.venc>HOJE?'chpre':'cheque'): v.forma==='Acerto'?'acerto': v._grupoFalta>0?'parcialg': l?(l.st==='ok'?'ok':'conf'):v.recebidoRel?'recebido':v.semPendencia?'sempend':coberto(v.date)?'nao':'semext'; });
   // recebido por forma
   const porForma={}; FORMAS_R.forEach(f=>porForma[f]={total:0,itens:[]});
   vendas.filter(v=>v.forma==='Dinheiro'||v.forma==='Cartão'||v.forma==='Cheque'||v.forma==='Acerto').forEach(v=>{ porForma[v.forma].total+=v.valor; porForma[v.forma].itens.push({k:'venda',x:v}); });
@@ -701,7 +813,7 @@ function calc(){
 }
 
 /* ============ descrições para listas ============ */
-const ST={acerto:['acer','🟣 Acerto'],saida:['ni','💸 Saída'],cheque:['neu','🧾 Cheque'],chpre:['conf','🧾 Cheque pré-datado'],parcial:['conf','🟠 Pago parcial'],serv:['serv','🔵 Serviço'],servm:['serv','🔵 Serviço (cadastrado)'],ok:['ok','🟢 Conciliado'],conf:['conf','🟡 Conferir'],ni:['ni','🔴 Não identificado'],out:['out','Outra entrada'],
+const ST={sempend:['neu','✔ Sem pendência no sistema'],parcialg:['parcial','🟠 Parcial (grupo)'],acerto:['acer','🟣 Acerto'],saida:['ni','💸 Saída'],cheque:['neu','🧾 Cheque'],chpre:['conf','🧾 Cheque pré-datado'],parcial:['conf','🟠 Pago parcial'],serv:['serv','🔵 Serviço'],servm:['serv','🔵 Serviço (cadastrado)'],ok:['ok','🟢 Conciliado'],conf:['conf','🟡 Conferir'],ni:['ni','🔴 Não identificado'],out:['out','Outra entrada'],
   caixa:['neu','Caixa (dinheiro)'],maq:['neu','Maquininha'],prazo:['neu','A prazo'],nao:['ni','🔴 Não entrou no banco'],
   semext:['neu','Sem extrato do dia'],aberto:['neu','Previsto'],atraso:['ni','🔴 Atrasado'],identificado:['ok','🟢 Identificado'],recebido:['ok','🟢 Recebido'],baixado:['conf','🟡 Forma não informada']};
 const stHtml=k=>{ const s=ST[k]||['neu',k]; return `<span class="st ${s[0]}">${esc(s[1])}</span>`; };
@@ -715,12 +827,12 @@ function linhaEntrada(e){ return {orig:origemEntrada(e),cliente:clienteDaEntrada
   doc:(e.links||[]).map(refDe).join(', ')||'—',st:e.st,act:`data-act="conc" data-id="${e.id}"`,forma:e.forma,item:e}; }
 function linhaVenda(v){ return {orig:'venda',cliente:v.cliente,sub:v.formaTxt||v.forma,valor:v.valor,data:v.date,dataAnt:v.dataAnterior&&v.dataAnterior<v.date?v.dataAnterior:'',doc:'Venda '+(v.doc||'—'),st:v._st||'nao',
   act:(v.forma==='Pix'||v.forma==='Transferência'||v.forma==='Outros')?`data-act="alvo" data-id="${v.id}"`:'',forma:v.forma,
-  extra:v._e?`Entrou ${brs(v._e.date)} · ${v._e.pagador||v._e.desc}`:v.recebidoRel&&!v._e?`Recebido em ${brs(v.recebidoRel.data)} (${String(v.recebidoRel.forma).toLowerCase()}) · conforme relatório de recebidos`:(v.forma==='Cheque'&&v.venc&&v.venc>v.date?`Bom para ${brs(v.venc)}`:''),item:v}; }
+  extra:v._grupo?`Vínculo agrupado${v._grupoFalta>0?` · falta ${money(v._grupoFalta)}`:''}${v._e?` · entrou ${brs(v._e.date)}`:''}`:v._e?`Entrou ${brs(v._e.date)} · ${v._e.pagador||v._e.desc}`:v.recebidoRel&&!v._e?`Recebido em ${brs(v.recebidoRel.data)} (${String(v.recebidoRel.forma).toLowerCase()}) · conforme relatório de recebidos`:(v.forma==='Cheque'&&v.venc&&v.venc>v.date?`Bom para ${brs(v.venc)}`:''),item:v}; }
 function caixaDin(C){ const ent=C.porForma['Dinheiro'].total; const sai=sum(C.saidas.filter(x=>x.forma==='Dinheiro')); return {ent,sai,saldo:ent-sai}; }
 function linhaSaida(x){ return {orig:'saida',cliente:x.local,sub:x.justif,valor:x.valor,data:x.date,doc:'Saída · '+x.forma+(x.doc?' · '+x.doc:''),st:'saida',act:`data-act="saidaedit" data-id="${x.id}"`,forma:x.forma}; }
 function linhaServ(x){ return {orig:'serv',cliente:x.cliente,sub:x.desc||'Serviço',valor:x.valor,data:x.date,doc:'Serviço'+(x.doc?' '+x.doc:''),st:'servm',act:`data-act="servedit" data-id="${x.id}"`,forma:x.forma}; }
 function linhaItem(i,LI){ return i.k==='serv'?linhaServ(i.x):i.k==='venda'?linhaVenda(i.x):i.k==='rec'?Object.assign(linhaReceber(i.x,LI),{data:i.x.dataBaixa}):Object.assign(linhaEntrada(i.x),i.v!=null?{valor:i.v}:{},i.x._parte?{sub:i.x.motivo}:{}); }
-function linhaReceber(r,LI){ const l=LI[r.id]; const st=r.parcial?'parcial':l&&l.st==='ok'?'recebido':r.baixado?(!r.formaRec?'baixado':'identificado'):r.venc<HOJE?'atraso':'aberto';
+function linhaReceber(r,LI){ const l=LI[r.id]; const st=r.parcial?'parcial':r._grupoFalta>0?'parcialg':l&&l.st==='ok'?'recebido':r.baixado?(!r.formaRec?'baixado':'identificado'):r.venc<HOJE?'atraso':'aberto';
   return {orig:origemReceber(r,LI),cliente:r.cliente,sub:(r.pedido?'Pedido '+r.pedido:'')+(r.juros?` · inclui juros ${money(r.juros)}`:'')+(r.parcial?` · pago ${money(r.valor)} de ${money(r.valorTit)} · falta ${money(r.saldo)}`:''),valor:r.valor,data:r.venc,doc:'Título '+(r.doc||'—'),st,act:`data-act="alvo" data-id="${r.id}"`,item:r.baixado?r:null,
     extra:l?`${l.st==='ok'?'Pago':'Possível pagamento'} em ${brs(l.e.date)} · ${l.e.pagador||''}`:r.baixado?(!r.formaRec?`Baixado em ${brs(r.dataBaixa)} · escolha a forma de recebimento`:`${r.baixaRel?'Pago':r.baixaManual?'Baixa manual':'Baixado'} em ${brs(r.dataBaixa)} · recebido em ${r.formaRec.toLowerCase()}${r.baixaRel?' · conforme relatório de recebidos':''}`):(r.venc<HOJE?`${dayDiff(r.venc,HOJE)} dia(s) de atraso`:(r.venc===HOJE?'vence hoje':`vence em ${dayDiff(HOJE,r.venc)} dia(s)`))}; }
 
@@ -748,11 +860,11 @@ function render(){
   if(S.tab==='dia'){ S.de=S.ate=S.dia; S.quick=''; }
   const C=calc();
   document.body.classList.toggle('mododia',S.tab==='dia');
-  const tabs=[['dia','Lançamento do dia'],['painel','Painel do período'],['banco','Entradas no banco',C.entradas.length],['vendas','Vendas',C.vendas.length],['receber','A receber',C.abertos.length],['servicos','Serviços',C.serv.length+C.servMan.length],['saidas','Saídas',C.saidas.length],['importar','Alimentar (PDF)']];
+  const tabs=[['dia','Lançamento do dia'],['painel','Painel do período'],['banco','Entradas no banco',C.entradas.length],['vendas','Vendas',C.vendas.length],['receber','A receber',C.abertos.length],['servicos','Serviços',C.serv.length+C.servMan.length],['saidas','Saídas',C.saidas.length],['cofre','Carteira / Cofre'],['importar','Alimentar (PDF)']];
   $('#tabs').innerHTML=tabs.map(([k,l,n])=>`<button role="tab" data-tab="${k}" aria-selected="${S.tab===k}">${l}${n!=null?`<span class="count">${n}</span>`:''}</button>`).join('');
   $('#quick').innerHTML=[['hoje','Hoje'],['ontem','Ontem'],['7d','7 dias'],['mes','Este mês'],['tudo','Tudo']].map(([k,l])=>`<button data-act="quick" data-q="${k}" aria-pressed="${S.quick===k}">${l}</button>`).join('');
   $('#pDe').value=S.de; $('#pAte').value=S.ate;
-  $('#app').innerHTML= S.tab==='dia'?vDia(C): S.tab==='painel'?vPainel(C): S.tab==='banco'?vBanco(C): S.tab==='vendas'?vVendas(C): S.tab==='receber'?vReceber(C): S.tab==='servicos'?vServicos(C): S.tab==='saidas'?vSaidas(C): vImportar();
+  $('#app').innerHTML= S.tab==='dia'?vDia(C): S.tab==='painel'?vPainel(C): S.tab==='banco'?vBanco(C): S.tab==='vendas'?vVendas(C): S.tab==='receber'?vReceber(C): S.tab==='servicos'?vServicos(C): S.tab==='saidas'?vSaidas(C): S.tab==='cofre'?vCofre(): vImportar();
   S._C=C;
 }
 const card=(cls,q,t,v,s,act)=>`<button class="card ${cls}" ${act}><span class="q">${q}</span><span class="t">${t}</span><span class="v">${v}</span><span class="s">${s}</span></button>`;
@@ -783,6 +895,7 @@ function vPainel(C){
   return `<h1 class="page">${periodo}</h1>
     <p class="lede">${[C.ni.length?`<b style="color:var(--red)">${C.ni.length} entrada(s) no banco sem dono</b>`:'',C.conf.length?`<b style="color:var(--amber)">${C.conf.length} para conferir</b>`:''].filter(Boolean).join(' e ')||'Todas as entradas do período estão identificadas'}. Toque em qualquer valor para ver os lançamentos.</p>
     ${cards}
+    ${secaoGrupos(true)}
     ${secaoTrocas(true)}
     ${graficoCondicoes(C,'Vendas por condição de pagamento')}
     <section class="block"><h2>Recebido por forma</h2><p class="sub">Pix, transferência, boleto e depósito vêm do extrato; dinheiro e cartão vêm das vendas; títulos baixados sem entrada no banco vêm do Contas a Receber.</p>
@@ -822,6 +935,8 @@ function vBanco(C){
   if(q) es=es.filter(e=>norm(clienteDaEntrada(e)+' '+e.desc+' '+e.pagador+' '+money(e.valor)).includes(q));
   es.sort((a,b)=>a.date.localeCompare(b.date)||b.valor-a.valor);
   return `<h1 class="page">Entradas no banco</h1><p class="lede">Só os créditos dos extratos Sicoob e Bradesco (saídas, pagamentos e tarifas são ignorados). Toque numa entrada para conferir ou escolher manualmente a venda ou o título.</p>
+    <div class="toolbar" style="margin-bottom:8px"><button class="btn" data-act="gropen">🔗 Agrupar pedidos e recebimentos</button><span class="statusline">Para quando vários pedidos foram pagos com um ou mais Pix.</span></div>
+    ${secaoGrupos(true)}
     <div class="toolbar">${chips('banco',[['todos',`Todas (${C.entradas.length})`],['ok',`🟢 Conciliados (${C.ok.length})`],['conf',`🟡 Conferir (${C.conf.length})`],['ni',`🔴 Não identificados (${C.ni.length})`],['acerto',`🟣 Acertos (${C.acerto.length})`],['out',`Outras (${C.out.length})`]],f)}
       <span class="sp"></span><input class="search" id="bq" placeholder="Buscar cliente, pagador ou valor" value="${esc(S.filtro.bq||'')}"><button class="btn" data-act="auto">Conciliar automaticamente</button></div>
     ${tabela(es.map(linhaEntrada),{fid:'banco'})}`;
@@ -910,6 +1025,60 @@ function dlgSaida(id){
   </div></div><div class="dlg-f">${x?`<button class="btn danger" data-act="saidadel" data-id="${x.id}">Excluir</button><span class="sp"></span>`:''}<button class="btn" data-act="close">Cancelar</button><button class="btn primary" data-act="saidasalvar" data-id="${x?x.id:''}">Salvar saída</button></div>`;
   if(!dlg.open) dlg.showModal(); setTimeout(()=>{ const v=$('#xVal'); if(v&&!x) v.focus(); },30);
 }
+/* ============ Carteira / Cofre: dinheiro físico guardado (separado do banco e da conciliação) ============ */
+const NOTAS=[2,5,10,20];
+function notasCofre(){ const a=(AJ.notas&&AJ.notas.cofre)||{}; const q={}; NOTAS.forEach(n=>{ q[n]=Math.max(0,parseInt(a['n'+n])||0); }); return {q,t:a.t||'',por:a.por||''}; }
+function resumoCofre(){
+  const nt=notasCofre(); const trocado=NOTAS.reduce((s,n)=>s+n*100*nt.q[n],0);
+  const ent=D.cofre.filter(x=>x.tipo==='entrada').reduce((s,x)=>s+x.valor,0), sai=D.cofre.filter(x=>x.tipo==='retirada').reduce((s,x)=>s+x.valor,0);
+  return {nt,trocado,ent,sai,outros:ent-sai,total:trocado+ent-sai};
+}
+function vCofre(){
+  const R=resumoCofre(); const q=S.cofreQ||R.nt.q; const alterado=!!S.cofreQ&&NOTAS.some(n=>q[n]!==R.nt.q[n]);
+  const totQ=NOTAS.reduce((s,n)=>s+n*100*(q[n]||0),0);
+  const xs=D.cofre.slice().sort((a,b)=>a.date.localeCompare(b.date)||String(a.criado||'').localeCompare(String(b.criado||'')));
+  let saldo=0; const linhas=xs.map(x=>{ saldo+=x.tipo==='entrada'?x.valor:-x.valor; return {x,saldo}; }).reverse();
+  return `<h1 class="page">Carteira / Cofre</h1><p class="lede">Dinheiro físico guardado no cofre. Fica separado do banco: nada daqui entra na conciliação nem nos totais de recebimento.</p>
+    <div class="minis" style="margin-bottom:16px">
+      <div class="mini"><span>Total em trocado</span><b>${money(R.trocado)}</b><span class="small">${NOTAS.map(n=>`${R.nt.q[n]}× R$${n}`).join(' · ')}</span></div>
+      <div class="mini"><span>Outros valores no cofre</span><b class="${R.outros<0?'bad':''}">${money(R.outros)}</b><span class="small">${D.cofre.length} lançamento(s)</span></div>
+      <div class="mini ${R.total<0?'r':'g'}"><span>Total geral no cofre</span><b>${money(R.total)}</b><span class="small">trocado + outros valores</span></div>
+    </div>
+    <section class="block"><h2>Trocado (notas)</h2><p class="sub">Informe quantas notas de cada valor estão guardadas. O total é calculado sozinho.${R.nt.t?` Última atualização: ${br(R.nt.t.slice(0,10))} ${R.nt.t.slice(11,16)}${R.nt.por?' · '+esc(R.nt.por):''}.`:''}</p>
+      <div class="panel" style="padding:6px 16px">
+        <table class="notas"><thead><tr><th>Nota</th><th style="text-align:center">Quantidade</th><th class="num">Total</th></tr></thead><tbody>
+        ${NOTAS.map(n=>`<tr><td><b>R$ ${n},00</b></td><td style="text-align:center;white-space:nowrap">
+          <button class="btn sm" data-act="nota" data-n="${n}" data-d="-1" aria-label="menos uma nota de ${n}">−</button>
+          <input class="search nota-q" data-nota="${n}" type="number" min="0" step="1" inputmode="numeric" value="${q[n]||0}" style="width:84px;text-align:center;height:34px;margin:0 6px" aria-label="Quantidade de notas de R$ ${n}">
+          <button class="btn sm" data-act="nota" data-n="${n}" data-d="1" aria-label="mais uma nota de ${n}">+</button></td>
+          <td class="num"><b data-tot="${n}">${money(n*100*(q[n]||0))}</b></td></tr>`).join('')}
+        </tbody><tfoot><tr><td colspan="2"><b>Total de trocado</b></td><td class="num"><b id="totTrocado">${money(totQ)}</b></td></tr></tfoot></table>
+        <div class="toolbar" style="margin:10px 0 6px"><button class="btn primary" data-act="notasalvar" ${alterado?'':'disabled'} id="btnNotas">Salvar quantidades</button>${alterado?'<button class="btn" data-act="notadesfaz">Desfazer</button><span class="statusline">Há alterações não salvas.</span>':'<span class="statusline">Altere as quantidades e toque em Salvar.</span>'}</div>
+      </div></section>
+    <section class="block"><h2>Lançamentos do cofre</h2><p class="sub">Outros valores guardados (notas maiores, envelopes, reservas). Cada lançamento tem data e descrição; toque numa linha para editar ou excluir.</p>
+      <div class="toolbar"><button class="btn primary" data-act="cofreadd" data-tipo="entrada">＋ Adicionar valor</button><button class="btn" data-act="cofreadd" data-tipo="retirada">− Registrar retirada</button>
+        <span class="statusline">Entradas ${money(R.ent)} · Retiradas ${money(R.sai)}</span></div>
+      ${linhas.length?`<div class="scroll"><table><thead><tr><th>Data</th><th>Descrição</th><th class="num">Entrada</th><th class="num">Retirada</th><th class="num">Saldo</th></tr></thead><tbody>
+        ${linhas.map(({x,saldo})=>`<tr class="click" data-act="cofreedit" data-id="${x.id}" tabindex="0"><td>${br(x.date)}</td><td><b>${esc(x.desc)}</b>${x.editado?`<span class="small">editado em ${br(x.editado.slice(0,10))}</span>`:''}</td>
+          <td class="num">${x.tipo==='entrada'?`<b class="ok">${money(x.valor)}</b>`:''}</td><td class="num">${x.tipo==='retirada'?`<b class="bad">${money(x.valor)}</b>`:''}</td><td class="num">${money(saldo)}</td></tr>`).join('')}
+        </tbody><tfoot><tr><td colspan="2">${linhas.length} lançamento(s)</td><td class="num">${money(R.ent)}</td><td class="num">${money(R.sai)}</td><td class="num"><b>${money(R.outros)}</b></td></tr></tfoot></table></div>`
+      :'<div class="panel empty">Nenhum lançamento ainda. Use "Adicionar valor" para registrar o que já está guardado no cofre.</div>'}
+    </section>`;
+}
+function dlgCofre(id,tipo){
+  const x=id?IDX[id]:null; tipo=x?x.tipo:(tipo||'entrada'); const dlg=$('#dlg'); dlg.className='narrow'; S.dlgKind='cofre';
+  dlg.innerHTML=`<div class="dlg-h"><div><h3>${x?'Editar lançamento do cofre':tipo==='entrada'?'Adicionar valor ao cofre':'Registrar retirada do cofre'}</h3><p>Valor, data e descrição são obrigatórios. Não afeta a conciliação bancária.</p></div><button class="btn sm" data-act="close">Fechar</button></div>
+  <div class="dlg-b"><div class="map" style="grid-template-columns:1fr 1fr">
+    <label>Tipo<select id="cfTipo" class="search"><option value="entrada" ${tipo==='entrada'?'selected':''}>Entrada (guardou)</option><option value="retirada" ${tipo==='retirada'?'selected':''}>Retirada (tirou)</option></select></label>
+    <label>Valor (R$) *<input id="cfVal" class="search" inputmode="decimal" placeholder="0,00" value="${x?(x.valor/100).toFixed(2).replace('.',','):''}"></label>
+    <label>Data *<input id="cfDt" class="search" type="date" value="${x?x.date:HOJE}"></label>
+    <label style="grid-column:1/-1">Descrição *<input id="cfDesc" class="search" value="${esc(x?x.desc:'')}" placeholder="ex.: sobra do caixa de sexta, retirada para pagar fornecedor" list="cfList">
+      <datalist id="cfList">${[...new Set(D.cofre.map(y=>y.desc))].slice(0,30).map(l=>`<option value="${esc(l)}">`).join('')}</datalist></label>
+  </div></div><div class="dlg-f">${x?`<button class="btn danger" data-act="cofredel" data-id="${x.id}">Excluir</button><span class="sp"></span>`:''}<button class="btn" data-act="close">Cancelar</button><button class="btn primary" data-act="cofresalvar" data-id="${x?x.id:''}">Salvar</button></div>`;
+  if(!dlg.open) dlg.showModal(); setTimeout(()=>{ const v=$('#cfVal'); if(v&&!x) v.focus(); },30);
+}
+function atualizaNotasTela(){ const q=S.cofreQ||notasCofre().q; let t=0; NOTAS.forEach(n=>{ const v=n*100*(q[n]||0); t+=v; const b=document.querySelector(`[data-tot="${n}"]`); if(b) b.textContent=money(v); });
+  const tt=$('#totTrocado'); if(tt) tt.textContent=money(t); const R=notasCofre(); const alt=NOTAS.some(n=>q[n]!==R.q[n]); const b=$('#btnNotas'); if(b) b.disabled=!alt; }
 function vServicos(C){
   const ents=C.serv.slice().sort((a,b)=>a.date.localeCompare(b.date));
   const man=C.servMan.slice().sort((a,b)=>a.date.localeCompare(b.date));
@@ -953,6 +1122,7 @@ function dlgServico(id){
 // cada uma com o seu valor; a conciliação aparece ao lado
 function dividirLinha(r){
   const e=r.item; if(!e||e.col!=='entradas'||e._parte) return [r];
+  if(e.grupo) return [Object.assign({},r,{doc:'Vínculo agrupado: '+(e.links||[]).map(refDe).join(', ')})];
   const xs=(e.links||[]).map(i=>IDX[i]).filter(Boolean); const servResto=e.resto&&e.resto.tipo==='serv'&&(e.st==='ok'||e.st==='conf');
   if(xs.length<2&&!(xs.length===1&&(servResto||(e.resto&&(e.resto.tipo==='desc'||e.resto.tipo==='just'))))) return [r];
   const conc=`Parte do ${e.forma} de ${money(e.valor)} em ${br(e.date)}`+(e.pagador?` · pagador ${e.pagador}`:'');
@@ -1026,6 +1196,7 @@ function desenhaConc(){ S.dlgKind='cc';
     ${S.cc.sel.size&&dif>0?`<button class="btn" data-act="ccrestoserv" title="Liga o que está marcado e registra o restante como serviço">Diferença é serviço</button>
     <button class="btn" data-act="ccrestoacerto" title="Liga o que está marcado e registra o restante como acerto">Diferença é acerto</button>`:`<button class="btn" data-act="ccserv" title="Pagamento de serviço prestado (mão de obra, locação…)">É serviço</button>
     <button class="btn" data-act="ccacerto" title="Acerto de contas (entre empresas, com cliente etc.)">É acerto</button>`}
+    <button class="btn" data-act="gropen" data-e="${e.id}" title="Vários pedidos e/ou vários Pix do mesmo cliente">🔗 Agrupar vários</button>
     <button class="btn" data-act="ccout" title="Transferência entre contas próprias, estorno, empréstimo etc.">Não é venda</button>
     ${e.st!=='ni'?'<button class="btn danger" data-act="ccni">Marcar não identificado</button>':''}
     <button class="btn primary" data-act="ccok" ${S.cc.sel.size?'':'disabled'}>Confirmar conciliação</button></div>`;
@@ -1170,7 +1341,7 @@ function vDia(C){
       ${kpi('Vendas',money(C.tVendas),'','vendas')}${kpi('Entrou no banco',money(C.tEntradas),'','entradas')}${kpi('🟢 Conciliado',money(sum(C.ok)),'g','ok')}
       ${kpi('🟡 Conferir',money(sum(C.conf)),'a','conf')}${kpi('🔴 Não identificado',money(sum(C.ni)),'r','ni')}${kpi('Baixas sem forma',money(C.porForma[BSB].total),C.porForma[BSB].total?'a':'','forma',BSB)}
       ${kpi('Dinheiro (caixa)',money(C.porForma['Dinheiro'].total),'','forma','Dinheiro')}${kpi('💸 Saídas',money(sum(C.saidas)),C.saidas.length?'r':'','saidas')}${(()=>{ const cx=caixaDin(C); return `<button class="mini ${cx.saldo<0?'r':'g'}" data-act="det" data-k="caixa"><span>💵 Saldo do caixa</span><b>${money(cx.saldo)}</b></button>`; })()}${kpi('Cartão (maquininha)',money(C.porForma['Cartão'].total),'','forma','Cartão')}${C.porForma['Cheque'].total?kpi('🧾 Cheque',money(C.porForma['Cheque'].total),'','forma','Cheque'):''}${(()=>{ const ps=rD.filter(r=>r.parcial); return ps.length?`<button class="mini a" data-act="det" data-k="parciais"><span>🟠 Pagos parcial (${ps.length})</span><b>${money(sum(ps))}</b><span>falta ${money(ps.reduce((a,r)=>a+(r.saldo||0),0))}</span></button>`:''; })()}${kpi('🔵 Serviços',money(sum(C.serv)+sum(C.servMan)),'','serv')}${kpi('🟣 Acerto',money(C.porForma['Acerto'].total),'','forma','Acerto')}${kpi('Pix',money(C.porForma['Pix'].total),'','forma','Pix')}${kpi('Transferência / boleto',money(C.porForma['Transferência'].total+C.porForma['Boleto'].total+C.porForma['Depósito'].total),'','forma','Transferência|Boleto|Depósito')}</div></section>
-    <div class="toolbar" style="margin-top:10px"><button class="btn" data-act="addsaida">💸 Lançar saída de dinheiro</button><span class="statusline">Sempre que tirar dinheiro do caixa: valor, local e justificativa.</span></div>
+    <div class="toolbar" style="margin-top:10px"><button class="btn" data-act="addsaida">💸 Lançar saída de dinheiro</button><button class="btn" data-act="gropen">🔗 Agrupar pedidos e Pix</button><span class="statusline">Sempre que tirar dinheiro do caixa: valor, local e justificativa.</span></div>
     ${graficoCondicoes(C,'Vendas do dia por condição de pagamento')}
     <section class="block"><h2>3. Vincular</h2><p class="sub">À esquerda, o dinheiro que entrou no banco. À direita, quem pagou: escolha a venda ou o título e toque em Vincular.</p>
       <div class="board"><div class="col">${esquerda}</div><div class="col">${direita}</div></div></section>
@@ -1253,15 +1424,28 @@ function lerRecebidos(L){
 // título que o app mostra em aberto, vence dentro do intervalo do relatório de "em aberto" e não está nele: já não está em aberto no sistema
 function aplicarPosicaoAbertos(){
   const sn=S._snapAb; S._snapAb=null; if(!sn||!sn.length) return '';
-  let fora=0,vFora=0,volta=0;
+  let fora=0,vFora=0,volta=0,saldos=0,semPend=0,vSemPend=0;
   for(const p of sn){
-    D.receber.forEach(r=>{ if(r.baixado||r.parcial||!r.venc) return;
-      if(r.origem!=='venda'&&p.chaves.has(chaveTitulo(r))){ if(r.foraDoAberto){ delete r.foraDoAberto; touch('receber',r); volta++; } return; }
+    // título "Pago Parcial" no relatório: o que falta (saldo) fica em aberto / atrasado
+    (p.parc||[]).forEach(x=>{ const k=chaveTitulo(x); const ab=D.receber.find(r=>!r.baixado&&!r.parcial&&r.origem!=='venda'&&chaveTitulo(r)===k);
+      if(ab){ if(ab.valor!==x.saldo||ab.foraDoAberto){ ab.valor=x.saldo; ab.saldoDoParcial=true; delete ab.foraDoAberto; touch('receber',ab); saldos++; } }
+      else { const r={col:'receber',id:'rs'+hashStr('saldo|'+k),origem:'contas',titulo:x.titulo,doc:x.doc||x.titulo,pedido:x.pedido,cliente:x.cliente,emissao:x.emissao,venc:x.venc,valor:x.saldo,valorTit:x.valorTit,baixado:false,status:'Saldo de pagamento parcial',saldoDoParcial:true,lote:Date.now()};
+        D.receber.push(r); IDX[r.id]=r; touch('receber',r); saldos++; } });
+    D.receber.forEach(r=>{
+      // o sistema diz que está em aberto: desfaz baixa que veio de relatório (recebidos/conferência)
+      if(r.baixado&&r.baixaRel&&!r.parcial&&r.origem!=='venda'&&p.chaves.has(chaveTitulo(r))){ r.baixado=false; r.dataBaixa=''; r.formaRec=''; delete r.baixaRel; delete r.baixaManual; r.status='Aberto'; touch('receber',r); volta++; }
+      if(r.baixado||r.parcial||!r.venc) return;
+      if(r.origem!=='venda'&&p.chaves.has(chaveTitulo(r))){ if(r.foraDoAberto){ delete r.foraDoAberto; touch('receber',r); volta++; } if(!r.posAberto||r.posAberto<p.dataRel){ r.posAberto=p.dataRel; touch('receber',r); } return; }
       if(r.venc<p.de||r.venc>p.ate) return;
-      if(r.saldoRel||r.saldoDoParcial) return; // pago parcial não aparece no filtro "Aberto"
-      if(!r.foraDoAberto){ r.foraDoAberto={data:HOJE,de:p.de,ate:p.ate}; touch('receber',r); fora++; vFora+=r.valor; } }); }
+      if((r.saldoRel||r.saldoDoParcial)&&!p.temParcial) return; // sem "Pago Parcial" no filtro, o saldo parcial não aparece no relatório
+      if(!r.foraDoAberto){ r.foraDoAberto={data:HOJE,de:p.de,ate:p.ate}; touch('receber',r); fora++; vFora+=r.valor; } });
+    // vendas no Pix/transferência sem entrada no banco: só ficam como "não entrou" se o pedido estiver em aberto no sistema
+    const LIx=linkIndex(); const ateV=p.ate<HOJE?p.ate:HOJE;
+    D.vendas.forEach(v=>{ if(!['Pix','Transferência','Outros'].includes(v.forma)||!v.pedido||v.date<p.de||v.date>ateV) return;
+      if(p.pedidos.has(v.pedido)){ if(v.semPendencia){ delete v.semPendencia; touch('vendas',v); volta++; } return; }
+      if(LIx[v.id]||v.recebidoRel||v.semPendencia) return; v.semPendencia={data:HOJE}; touch('vendas',v); semPend++; vSemPend+=v.valor; }); }
   const p=sn[sn.length-1];
-  return ` · posição do sistema (vencimentos de ${br(p.de)} a ${br(p.ate)}): ${p.n} título(s) em aberto, ${money(p.total)}`+(fora?` · ${fora} título(s) que o app mostrava em aberto e não estão mais em aberto no sistema foram retirados dos atrasados (${money(vFora)})`:'')+(volta?` · ${volta} voltaram a ficar em aberto`:'');
+  return ` · posição do sistema (vencimentos de ${br(p.de)} a ${br(p.ate)}): ${p.n} título(s) em aberto, ${money(p.total)}`+(fora?` · ${fora} título(s) que o app mostrava em aberto e não estão mais em aberto no sistema foram retirados dos atrasados (${money(vFora)})`:'')+(volta?` · ${volta} voltaram a ficar em aberto`:'')+(saldos?` · ${saldos} saldo(s) de pagamento parcial em aberto`:'')+(semPend?` · ${semPend} venda(s) Pix sem entrada no banco não estão em aberto no sistema e saíram de "não entrou" (${money(vSemPend)})`:'');
 }
 function aplicarRecebidos(rows){
   const porPed={}; rows.forEach(x=>{ (porPed[x.pedido]=porPed[x.pedido]||[]).push(x); });
@@ -1275,9 +1459,13 @@ function aplicarRecebidos(rows){
   abertos.forEach(r=>{ const gs=grupos(r.pedido).filter(g=>!usados.has(r.pedido+'|'+g.venc));
     if(!gs.length) return;
     const val=g=>g.pgTotal+g.saldo;
-    let g=gs.find(g=>g.venc===r.venc)||gs.find(g=>val(g)===r.valor||g.pg===r.valor||g.pgTotal===r.valor||(r.valorTit&&val(g)===r.valorTit));
-    if(!g){ const doPed=D.receber.filter(x=>!x.baixado&&x.pedido===r.pedido); if(doPed.length===1&&gs.length===1) g=gs[0]; else g=gs.slice().sort((a,b)=>Math.abs(dayDiff(a.venc,r.venc))-Math.abs(dayDiff(b.venc,r.venc)))[0]; }
-    if(!g) return; usados.add(r.pedido+'|'+g.venc);
+    // só dá baixa no mesmo título: mesmo vencimento, ou mesmo valor com vencimento próximo (pedido com várias parcelas não pode baixar a parcela errada)
+    const perto=g=>Math.abs(dayDiff(g.venc,r.venc))<=45;
+    let g=gs.find(g=>g.venc===r.venc)||gs.find(g=>perto(g)&&(val(g)===r.valor||g.pg===r.valor||g.pgTotal===r.valor||(r.valorTit&&val(g)===r.valorTit)));
+    if(!g) return;
+    // o sistema ainda mostrava este título em aberto depois desse pagamento: o pagamento é de outra parcela
+    if(r.posAberto&&g.ultimo<r.posAberto) return;
+    usados.add(r.pedido+'|'+g.venc);
     if(g.saldo>0){ if(r.valor!==g.saldo){ r.valor=g.saldo; r.saldoRel=true; touch('receber',r); r_.parciais++; } return; }
     Object.assign(r,{baixado:true,dataBaixa:g.ultimo,formaRec:g.forma,baixaManual:true,baixaRel:true,status:'Pago (relatório de recebidos)'}); touch('receber',r); r_.titulos++; r_.vTit+=r.valor; });
   // vendas no Pix/transferência que não aparecem no extrato, mas o sistema diz que foram recebidas
@@ -1511,12 +1699,12 @@ function deduplicarParcelas(){
       ok.sort((a,b)=>Math.abs(dayDiff(a.venc,p.venc))-Math.abs(dayDiff(b.venc,p.venc)));
       const t=ok[0]; if(Math.abs(dayDiff(t.venc,p.venc))>45) continue;
       usados.add(t.id); fora.set(p.id,t);
-      if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'}); touch('receber',t); } }
+      if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'},p.baixaRel?{baixaRel:true}:{}); touch('receber',t); } }
     // pedido alterado depois da venda (valor diferente): a parcela prevista dá lugar ao título real do mesmo pedido, pelo vencimento mais próximo
-    const pares=[]; ps.filter(p=>!fora.has(p.id)).forEach(p=>ts.filter(t=>t.id!==p.id&&!usados.has(t.id)&&!t.parcial).forEach(t=>{ const d=Math.abs(dayDiff(t.venc,p.venc)); if(d<=45) pares.push({p,t,d}); }));
+    const pares=[]; ps.filter(p=>!fora.has(p.id)).forEach(p=>ts.filter(t=>t.id!==p.id&&!usados.has(t.id)&&!t.parcial&&(!!p.baixado===!!t.baixado||t.venc===p.venc)).forEach(t=>{ const d=Math.abs(dayDiff(t.venc,p.venc)); if(d<=45) pares.push({p,t,d}); }));
     pares.sort((x,y)=>x.d-y.d).forEach(({p,t})=>{ if(fora.has(p.id)||usados.has(t.id)) return; usados.add(t.id); fora.set(p.id,t);
       registrarTroca('Pedido',ped,t.cliente||p.cliente,{valor:p.valor,data:p.venc,ref:'parcela da venda '+(p.doc||'')},{valor:t.valorTit||t.valor,data:t.venc,ref:'título '+(t.titulo||'')});
-      if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'}); touch('receber',t); } });
+      if(p.baixaManual&&!t.baixado){ Object.assign(t,{baixado:true,dataBaixa:p.dataBaixa,formaRec:p.formaRec,baixaManual:true,status:'Baixa manual'},p.baixaRel?{baixaRel:true}:{}); touch('receber',t); } });
   }
   if(!fora.size) return 0;
   D.entradas.forEach(e=>{ if(!(e.links||[]).some(l=>fora.has(l))) return;
@@ -1555,7 +1743,7 @@ async function importarPdfs(files){
         vendas.forEach(x=>{ nV+=add('vendas',x); datas.push(x.date); }); receber.forEach(x=>{ if(!D.receber.some(y=>y.id===x.id)) nR+=add('receber',x); });
         const tot=sum(r.ped,p=>p.total); const conf=r.meta?(r.meta.n===r.ped.length&&r.meta.total===tot?' (confere com o total do relatório)':` (relatório indica ${r.meta.n} pedidos)`):'';
         res.push(`Vendas: ${r.ped.length} pedido(s), ${money(tot)}${conf}`); }
-      else if(t==='receber'){ const items=lerReceber(L);
+      else if(t==='receber'){ const items=lerReceber(L); const preNormal=new Set(D.receber.filter(r=>r.baixado&&!r.baixaRel).map(r=>r.id));
         const flt=L.map(l=>l.replace(/\s*\|\s*/g,' ')).find(l=>/^Filtros:/i.test(l))||'';
         const stF=(flt.split(/Status\s*=/i)[1]||'');
         // relatório de títulos pagos filtrado por vencimento (conferência de um período inteiro): dá baixa no que o app tinha em aberto,
@@ -1575,8 +1763,12 @@ async function importarPdfs(files){
         if(conf) res.push(`Conferência de pagos (vencimentos do filtro): ${conf.n} título(s) pagos, ${money(conf.v)} · ${conf.abertos} estavam em aberto/atrasados no app e receberam baixa (${money(conf.vAb)}) · ${conf.ja} já estavam baixados · ${conf.novos} não estavam no app (entram como pagos, sem mudar os totais por forma)`);
         // relatório só de títulos "Aberto" filtrado por vencimento = posição completa do que está em aberto naquele intervalo
         const mv=/Data Vencimento\s*=\s*(\d{2}\/\d{2}\/\d{4})\s*At[ée]\s*(\d{2}\/\d{2}\/\d{4})/i.exec(flt);
-        if(mv&&/Status\s*=.*\bAberto\b/i.test(flt)&&!/Pago/i.test(flt.split(/Status\s*=/i)[1]||'')&&items.length&&items.every(x=>!x.baixado))
-          (S._snapAb=S._snapAb||[]).push({de:b2i(mv[1]),ate:b2i(mv[2]),chaves:new Set(items.map(chaveTitulo)),pedidos:new Set(items.map(x=>x.pedido).filter(Boolean)),total:sum(items),n:items.length});
+        const stS=flt.split(/Status\s*=/i)[1]||'';
+        if(mv&&/\bAberto\b/i.test(stS)&&!/Pago Total/i.test(stS)&&items.length&&items.every(x=>!x.baixado||x.parcial)){
+          const parc=items.filter(x=>x.parcial&&x.saldo>0);
+          items.filter(x=>x.parcial).forEach(x=>{ const r=IDX[x.id]; if(r&&!preNormal.has(r.id)){ r.baixaRel=true; } }); // pagamento parcial vindo da posição: não mexe nos totais por forma dos dias
+          (S._snapAb=S._snapAb||[]).push({de:b2i(mv[1]),ate:b2i(mv[2]),chaves:new Set(items.map(chaveTitulo)),pedidos:new Set(items.map(x=>x.pedido).filter(Boolean)),parc,dataRel:(()=>{ const m=/(\d{2}\/\d{2}\/\d{4})\s+\d{2}:\d{2}/.exec(L.slice(0,4).join(' ')); return m?b2i(m[1]):HOJE; })(),
+            total:sum(items.filter(x=>!x.baixado))+parc.reduce((a,x)=>a+x.saldo,0),n:items.length,temParcial:/Pago Parcial/i.test(stS)}); }
         const ab=items.filter(x=>!x.baixado); res.push(`Contas a receber: ${ab.length} em aberto${items.length-ab.length?`, ${items.length-ab.length} já baixado(s)`:''}`); }
       else if(t==='recebidos'){ const {rows,meta}=lerRecebidos(L); const tot=rows.reduce((a,x)=>a+x.pgTotal,0); const a=aplicarRecebidos(rows);
         res.push(`Recebidos (sistema): ${rows.length} pagamento(s), ${money(tot)}${meta?(meta.n===rows.length&&meta.total===tot?' (confere com o relatório)':` (relatório indica ${meta.n} / ${money(meta.total)})`):''} · baixa em ${a.titulos} título(s) que estavam em aberto/atrasados (${money(a.vTit)})${a.parciais?` · ${a.parciais} com pagamento parcial (fica só o saldo)`:''} · ${a.vendas} venda(s) Pix/transferência confirmadas como recebidas (${money(a.vVendas)})`+(a.formas?` · forma de pagamento identificada em ${a.formas} título(s) que estavam sem forma (${money(a.vFormas)}: ${Object.entries(a.porForma).sort((x,y)=>y[1]-x[1]).map(([f,n])=>f+' '+n).join(', ')})`:'')+(a.vendasForma?` · ${a.vendasForma} venda(s) com forma "Outros" identificadas`:'')); }
@@ -1648,7 +1840,7 @@ function gerarPdf(){
   const difs=[...C.ni.map(e=>['Entrou sem dono',br(e.date),e.pagador||e.desc.slice(0,40),'—',m(e.valor)]),
     ...C.vendasNaoEntrou.map(v=>['Venda sem entrada no banco',br(v.date),v.cliente,'Venda '+(v.doc||'—'),m(v.valor)]),
     ...C.baixaNaoEntrou.map(r=>['Baixa Pix sem entrada no banco',br(r.dataBaixa),r.cliente,'Título '+(r.doc||'—'),m(r.valor)]),
-    ...C.ok.concat(C.conf).filter(e=>!e._parte&&e.links&&e.links.length&&sum(e.links.map(i=>IDX[i]).filter(Boolean))+(e.resto?(e.resto.tipo==='desc'?-e.resto.valor:e.resto.valor):0)!==e.valor).map(e=>['Valor diferente do documento',br(e.date),clienteDaEntrada(e),(e.links||[]).map(refDe).join(', '),m(e.valor-sum(e.links.map(i=>IDX[i]).filter(Boolean))-(e.resto?(e.resto.tipo==='desc'?-e.resto.valor:e.resto.valor):0))])];
+    ...C.ok.concat(C.conf).filter(e=>!e._parte&&!e.grupo&&e.links&&e.links.length&&sum(e.links.map(i=>IDX[i]).filter(Boolean))+(e.resto?(e.resto.tipo==='desc'?-e.resto.valor:e.resto.valor):0)!==e.valor).map(e=>['Valor diferente do documento',br(e.date),clienteDaEntrada(e),(e.links||[]).map(refDe).join(', '),m(e.valor-sum(e.links.map(i=>IDX[i]).filter(Boolean))-(e.resto?(e.resto.tipo==='desc'?-e.resto.valor:e.resto.valor):0))])];
   H('Diferenças',`Entradas sem dono ${m(sum(C.ni))} · vendas Pix/transferência sem entrada no banco ${m(sum(C.vendasNaoEntrou))} · títulos atrasados ${m(sum(C.atrasadosP))} (${C.atrasadosP.length}, listados em Recebimentos em aberto).`);
   if(difs.length) T({head:[['Tipo','Data','Cliente / pagador','Documento','Valor']],body:difs,columnStyles:{0:{cellWidth:44,fontStyle:'bold',textColor:RD},1:{cellWidth:18},3:{cellWidth:34},4:{halign:'right',cellWidth:24}},didParseCell:d=>{ if(d.section==='head'&&d.column.index===4) d.cell.styles.halign='right'; }});
   else { doc.setFontSize(9); doc.setTextColor(...G); doc.text('Nenhuma diferença no período.',M,y); y+=8; }
@@ -1797,8 +1989,8 @@ document.addEventListener('click',async ev=>{
     case 'origem': { S.orig=S.orig||{}; S.orig[t.dataset.fid]=t.dataset.v; if(t.dataset.fid==='det'&&$('#dlg').open) desenhaDet(); else refresh(); break; }
     case 'close': $('#dlg').close(); render(); break;
     case 'filtro': S.filtro[t.dataset.n]=t.dataset.v; render(); break;
-    case 'conc': abrirConc(id); break;
-    case 'alvo': abrirAlvo(id); break;
+    case 'conc': if(IDX[id]&&IDX[id].grupo&&AJ.grupos[IDX[id].grupo]) dlgGrupo(IDX[id].grupo); else abrirConc(id); break;
+    case 'alvo': if(IDX[id]&&IDX[id]._grupo) dlgGrupo(IDX[id]._grupo); else abrirAlvo(id); break;
     case 'bxmanual': dlgBaixaManual(id); break;
     case 'bxsalvar': { const r=IDX[id]; const dt=($('#bxDt')||{}).value; if(!r||!dt){ toast('Escolha a data.'); break; }
       Object.assign(r,{baixado:true,dataBaixa:dt,formaRec:$('#bxForma').value,baixaManual:true,status:'Baixa manual',lote:Date.now()}); touch('receber',r);
@@ -1825,6 +2017,25 @@ document.addEventListener('click',async ev=>{
       if(antigo&&antigo!==dt) markDirty('servicos',antigo); touch('servicos',x); reindex(); S._noRender=true; $('#dlg').close(); S._noRender=false; refresh(x.id); toast('Serviço salvo.'); break; }
     case 'addsaida': dlgSaida(null); break;
     case 'saidaedit': dlgSaida(id); break;
+    case 'gropen': { const gi=t.dataset.g; const pe=t.dataset.e; if(pe&&IDX[pe]&&IDX[pe].grupo&&AJ.grupos[IDX[pe].grupo]) dlgGrupo(IDX[pe].grupo); else dlgGrupo(gi||null,pe||null,null); break; }
+    case 'grsel': { const x=IDX[id]; if(!x) break; const set=x.col==='entradas'?S.gr.es:S.gr.xs; if(set.has(id)) set.delete(id); else set.add(id); desenhaGrupo(); break; }
+    case 'grquitar': S.gr.quitado=!S.gr.quitado; desenhaGrupo(); break;
+    case 'grsalvar': { const r=await salvarGrupo(); if(!r) break; S._noRender=true; $('#dlg').close(); S._noRender=false; refresh(); toast(r.dif===0?'🔗 Vínculo salvo: os totais batem.':`🔗 Vínculo salvo: ${r.sit}.`,5000); break; }
+    case 'grdesfaz': { if(!confirm('Desfazer este vínculo? Os recebimentos voltam a ficar sem identificação (o histórico fica guardado).')) break; await desfazerGrupo(); S._noRender=true; $('#dlg').close(); S._noRender=false; refresh(); toast('Vínculo desfeito.'); break; }
+    case 'cofreadd': dlgCofre(null,t.dataset.tipo); break;
+    case 'cofreedit': dlgCofre(id); break;
+    case 'cofresalvar': { const pv=parseValor($('#cfVal').value), dt=$('#cfDt').value, ds=$('#cfDesc').value.trim(), tp=$('#cfTipo').value;
+      const falta=[!pv||!pv.c?'valor':'',!dt?'data':'',!ds?'descrição':''].filter(Boolean); if(falta.length){ toast('Preencha: '+falta.join(', ')+'.'); break; }
+      let x=id?IDX[id]:null; const antigo=x?x.date:null; const agora=new Date().toISOString();
+      if(!x){ x={col:'cofre',id:'cf'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),criado:agora}; D.cofre.push(x); } else x.editado=agora;
+      Object.assign(x,{tipo:tp==='retirada'?'retirada':'entrada',date:dt,valor:Math.abs(pv.c),desc:ds});
+      if(antigo&&antigo!==dt) markDirty('cofre',antigo); touch('cofre',x); reindex(); S._noRender=true; $('#dlg').close(); S._noRender=false; refresh(x.id);
+      toast(`${x.tipo==='entrada'?'＋':'−'} ${money(x.valor)} ${x.tipo==='entrada'?'guardado no':'retirado do'} cofre · total no cofre ${money(resumoCofre().total)}.`); break; }
+    case 'cofredel': { const x=IDX[id]; if(!x||!confirm('Excluir este lançamento do cofre?')) break; D.cofre=D.cofre.filter(y=>y.id!==id); markDirty('cofre',x.date); reindex(); S._noRender=true; $('#dlg').close(); S._noRender=false; refresh(); toast('Lançamento do cofre excluído.'); break; }
+    case 'nota': { const n=+t.dataset.n; const q=Object.assign({},S.cofreQ||notasCofre().q); q[n]=Math.max(0,(q[n]||0)+(+t.dataset.d)); S.cofreQ=q; render(); break; }
+    case 'notadesfaz': S.cofreQ=null; render(); break;
+    case 'notasalvar': { const q=S.cofreQ||notasCofre().q; const v={t:new Date().toISOString(),por:(window.firebase&&firebase.auth&&firebase.auth().currentUser&&firebase.auth().currentUser.email)||''}; NOTAS.forEach(n=>{ v['n'+n]=q[n]||0; });
+      await gravarAjuste('notas','cofre',v); S.cofreQ=null; render(); toast(`💰 Trocado salvo: ${money(NOTAS.reduce((s,n)=>s+n*100*(q[n]||0),0))}.`); break; }
     case 'saidasalvar': { const pv=parseValor($('#xVal').value), dt=$('#xDt').value, loc=$('#xLoc').value.trim(), jus=$('#xJus').value.trim();
       const falta=[!pv||!pv.c?'valor':'',!dt?'data':'',!loc?'local':'',!jus?'justificativa':''].filter(Boolean);
       if(falta.length){ toast('Preencha: '+falta.join(', ')+'.'); break; }
@@ -1848,7 +2059,7 @@ document.addEventListener('click',async ev=>{
       try{ const d=gerarPdf(); await baixar(S.de===S.ate?`conciliacao-${S.de}.pdf`:`conciliacao-${S.de}-a-${S.ate}.pdf`,d.output('blob'),'application/pdf'); }catch(e){ console.error(e); toast('Não consegui gerar o PDF.'); } break; }
     case 'zerar': { if(!confirm('Apagar todas as entradas, vendas, recebimentos e conciliações? Não dá para desfazer.')) break;
       for(const col of COLS){ D[col]=[]; } for(const c in dirty) dirty[c].clear(); if(!db){ for(let i=localStorage.length-1;i>=0;i--){ const k=localStorage.key(i); if(k&&k.startsWith('conc:')) localStorage.removeItem(k); } }
-      AJ.formas={}; AJ.conc={}; AJ.trocas={}; if(db){ try{ for(const col of COLS){ const sn=await db.collection(col).get(); const refs=sn.docs.map(d=>d.ref); for(let i=0;i<refs.length;i+=400){ const b=db.batch(); refs.slice(i,i+400).forEach(r=>b.delete(r)); await b.commit(); } } await db.doc('ajustes/manual').delete(); }catch(e){ toast('Não consegui limpar o Firebase: '+traduzErro(e)); break; } } else { try{ localStorage.removeItem('conc:ajustes'); }catch(e){} } render(); toast('Todos os dados foram apagados.'); break; }
+      AJ.formas={}; AJ.conc={}; AJ.trocas={}; AJ.notas={}; AJ.grupos={}; if(db){ try{ for(const col of COLS){ const sn=await db.collection(col).get(); const refs=sn.docs.map(d=>d.ref); for(let i=0;i<refs.length;i+=400){ const b=db.batch(); refs.slice(i,i+400).forEach(r=>b.delete(r)); await b.commit(); } } await db.doc('ajustes/manual').delete(); }catch(e){ toast('Não consegui limpar o Firebase: '+traduzErro(e)); break; } } else { try{ localStorage.removeItem('conc:ajustes'); }catch(e){} } render(); toast('Todos os dados foram apagados.'); break; }
     case 'recarregar': recarregarDaPlanilha(false); break;
     case 'apagardia': dlgApagarDia(); break;
     case 'xlsvendas': dlgExcelVendas(); break;
@@ -1866,7 +2077,7 @@ document.addEventListener('click',async ev=>{
       S._noRender=true; $('#dlg').close(); S._noRender=false; S.selE=null;
       const n=await apagarDia(S.dia,sel,aj); refresh(); toast(n?`🗑 ${n} lançamento(s) de ${br(S.dia)} apagado(s). Agora solte os PDFs do dia de novo.`:'Nada para apagar.',6000); break; }
     case 'desfazerapagar': { const d=S.ultimoApagado&&S.ultimoApagado.d; const n=await desfazerApagar(); if(d) S.dia=d; refresh(); toast(`↩ ${n||0} lançamento(s) restaurado(s).`); break; }
-    case 'bkexp': { const bk={app:'conciliacao-pagil',versao:1,gerado:new Date().toISOString(),dados:{entradas:D.entradas,vendas:D.vendas,receber:D.receber,servicos:D.servicos,saidas:D.saidas},ajustes:AJ};
+    case 'bkexp': { const bk={app:'conciliacao-pagil',versao:1,gerado:new Date().toISOString(),dados:{entradas:D.entradas,vendas:D.vendas,receber:D.receber,servicos:D.servicos,saidas:D.saidas,cofre:D.cofre},ajustes:AJ};
       const limpo=JSON.stringify(bk,(k,v)=>k&&k[0]==='_'?undefined:v); await baixar(`backup-conciliacao-${HOJE}.json`,limpo,'application/json'); break; }
     case 'bkimp': $('#bkInput').click(); break;
   }
@@ -1874,12 +2085,16 @@ document.addEventListener('click',async ev=>{
 document.addEventListener('keydown',ev=>{ if((ev.key==='Enter'||ev.key===' ')&&ev.target.matches('tr.click,.cand,.drop,.mini')){ ev.preventDefault(); ev.target.click(); } });
 document.addEventListener('change',ev=>{ const t=ev.target;
   if(t.dataset&&t.dataset.act==='forma'&&t.dataset.id){ const id=t.dataset.id; setForma(id,t.value); refresh(id); return; }
+  if(t.id==='grMot'&&S.gr){ S.gr.mot=t.value; return; }
   if(t.id==='diaInput'){ if(t.value){ S.dia=t.value; S.selE=null; render(); } return; }
   if(t.id==='pDe'||t.id==='pAte'){ const de=$('#pDe').value, ate=$('#pAte').value; if(de&&ate&&de<=ate){ S.de=de; S.ate=ate; S.quick=''; render(); } return; }
 });
 document.addEventListener('input',ev=>{ const t=ev.target;
   if(t.id==='dq'){ S.dq=t.value; clearTimeout(S._dt); S._dt=setTimeout(()=>{ render(); const b=$('#dq'); if(b){ b.focus(); b.setSelectionRange(b.value.length,b.value.length);} },250); }
   if(t.id==='bq'){ S.filtro.bq=t.value; clearTimeout(S._bt); S._bt=setTimeout(()=>{ render(); const b=$('#bq'); if(b){ b.focus(); b.setSelectionRange(b.value.length,b.value.length);} },250); }
+  if(t.classList&&t.classList.contains('nota-q')){ const q=Object.assign({},S.cofreQ||notasCofre().q); q[+t.dataset.nota]=Math.max(0,parseInt(t.value)||0); S.cofreQ=q; atualizaNotasTela(); return; }
+  if(t.id==='grq'){ S.gr.q=t.value; clearTimeout(S._gt); S._gt=setTimeout(()=>desenhaGrupo(true),250); return; }
+  if(t.id==='grObs'&&S.gr){ S.gr.obs=t.value; return; }
   if(t.id==='ccq'){ S.cc.q=t.value; clearTimeout(S._ct); S._ct=setTimeout(()=>{ S.cc.focus=true; desenhaConc(); },250); }
 });
 // aceita PDFs e também o arquivo de backup (.json) no mesmo lugar
